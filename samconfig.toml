@@ -1,0 +1,44 @@
+# More information about the configuration file can be found here:
+# https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/serverless-sam-cli-config.html
+version = 0.1
+
+[default]
+[default.global.parameters]
+stack_name = "ia-nlp-serverless"
+
+[default.build.parameters]
+container = true
+cached = true
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+
+[default.package.parameters]
+resolve_s3 = true
+
+[default.sync.parameters]
+watch = true
+
+[default.local_start_api.parameters]
+warm_containers = "EAGER"
+
+[default.local_start_lambda.parameters]
+warm_containers = "EAGER"
+
+[dev.deploy.parameters]
+stack_name = "ia-nlp-serverless"
+resolve_s3 = true
+s3_prefix = "ia-nlp-serverless"
+region = "eu-west-3"
+profile = "mtcet-nlp"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"
+image_repositories = ["QualitativeAnalysisFunctionDocker=767397881159.dkr.ecr.eu-west-3.amazonaws.com/ianlpserverlessc4f18263/qualitativeanalysisfunctiondocker7549a710repo", "QuantitativeAnalysisFunctionDocker=767397881159.dkr.ecr.eu-west-3.amazonaws.com/ianlpserverlessc4f18263/quantitativeanalysisfunctiondocker035b8060repo", "QualitativeAnalysisChunkFunctionDocker=767397881159.dkr.ecr.eu-west-3.amazonaws.com/ianlpserverlessc4f18263/qualitativeanalysischunkfunctiondockerd64a951arepo", "QualitativeAnalysisPreprocessFunctionDocker=767397881159.dkr.ecr.eu-west-3.amazonaws.com/ianlpserverlessc4f18263/qualitativeanalysispreprocessfunctiondocker19e9fb7frepo"]
+parameter_overrides = "StackName=\"ia-nlp-serverless\" Stage=\"dev\""
+disable_rollback = true

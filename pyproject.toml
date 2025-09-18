@@ -1,0 +1,47 @@
+[tool.poetry]
+name = "ia-nlp-serverless"
+version = "0.1.0"
+description = ""
+authors = ["clement_L <clement@inoco.fr>"]
+readme = "README.md"
+
+#[tool.poetry.requires-plugins]
+#poetry-plugin-export = ">=1.8"
+
+[tool.poetry.group.lint.dependencies]
+ruff = "*"
+
+[tool.isort]
+profile = "black"
+
+[tool.poetry.dependencies]
+python = "^3.10"
+inflection = "^0.5.1"
+func-timeout = "^4.3.5"
+libs = {path = "common"}
+mistralai = "^1.7.1"
+
+[tool.poetry.group.dev.dependencies]
+black = "^24.4.2"
+flake8 = "^7.1.0"
+pytest = "^8.2.2"
+boto3 = "^1.34.140"
+requests = "^2.32.3"
+isort = "^5.13.2"
+moto = "^5.0.11"
+# aws-lambda-powertools = {extras = ["all"], version = "^2.40.1"}
+libs = {path = "common", develop = true}
+aws-lambda-powertools = {extras = ["logger"], version = "^2.41.0"}
+boto3-stubs = {extras = ["dynamodb", "events", "s3", "sqs"], version = "^1.38.3"}
+
+
+[tool.poetry.group.quantitative.dependencies]
+langchain = "^0.2.7"
+langchain-aws = "^0.1.9"
+sagemaker = "^2.225.0"
+libs = {path = "common"}
+
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"

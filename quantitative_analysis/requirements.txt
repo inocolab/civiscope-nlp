@@ -1,0 +1,6 @@
+langchain
+langchain-aws
+sagemaker
+aws-lambda-powertools
+setuptools
+mistralai

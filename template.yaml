@@ -1,0 +1,1126 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: "ia-nlp-serverless stack \n"
+
+Parameters:
+  StackName:
+    Type: String
+    Default: ia-nlp-serverless
+
+  Stage:
+    Type: String
+    Default: dev
+
+Transform: AWS::Serverless-2016-10-31
+
+Globals:
+  Function:
+    Architectures:
+      - x86_64
+    MemorySize: 10240
+    LoggingConfig:
+      LogFormat: JSON
+    Environment:
+      Variables:
+        POWERTOOLS_SERVICE_NAME: !Ref StackName
+        POWERTOOLS_METRICS_NAMESPACE: !Sub ${AWS::StackName}-metrics
+        POWERTOOLS_LOG_LEVEL: DEBUG
+        RESULT_IA_TABLE: !Ref ResultIaTable
+        CSV_IMPORT_BUCKET_NAME: !Sub ${AWS::StackName}-csv-data-import-${AWS::AccountId}
+        MISTRAL_API_KEY: XXXXXXXXXXXXXXXXXXXXXXXXXXXX
+    Tags:
+      stackName: !Ref StackName
+
+Resources:
+
+  #  SageMakerModel:
+  #    Type: AWS::SageMaker::Model
+  #    Properties:
+  #      ExecutionRoleArn: !GetAtt SagemakerExecutionRole.Arn
+  #      PrimaryContainer:
+  #        Image: 763104351884.dkr.ecr.us-west-2.amazonaws.com/huggingface-pytorch-inference:1.13-transformers4.26-gpu-py39
+  #        Environment:
+  #          HF_MODEL_ID: unitary/multilingual-toxic-xlm-roberta
+  #          HF_TASK: text-classification
+  #        Mode: SingleModel
+  #
+  #  Endpoint:
+  #    Type: AWS::SageMaker::Endpoint
+  #    Properties:
+  #      EndpointConfigName: !GetAtt EndpointConfig.EndpointConfigName
+  #
+  #  EndpointConfig:
+  #    Type: AWS::SageMaker::EndpointConfig
+  #    Properties:
+  #      ProductionVariants:
+  #        - ServerlessConfig:
+  #            MaxConcurrency: 5
+  #            MemorySizeInMB: 6144
+  #          ModelName: !GetAtt Model.ModelName
+  #          VariantName: !GetAtt Model.ModelName
+  DepsLayer:
+    Type: AWS::Serverless::LayerVersion
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      ContentUri: .
+      CompatibleRuntimes:
+        - python3.10
+
+        #  AnalysisQuantitativeLayer:
+        #    Type: AWS::Serverless::LayerVersion
+        #    Metadata:
+        #      BuildMethod: makefile
+        #    Properties:
+        #      ContentUri: .
+        #      CompatibleRuntimes:
+        #        - python3.10
+
+  GeneratePresignedUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.10
+      Layers:
+        - !Ref DepsLayer
+        - !Sub arn:aws:lambda:${AWS::Region}:017000801446:layer:AWSLambdaPowertoolsPythonV2:75
+      Timeout: 900
+      Handler: api.app.lambda_handler
+      CodeUri: .
+      Description: Generate a pre-signed S3 URL function, to upload file
+      Tracing: Active
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketDataImport
+        - DynamoDBReadPolicy:
+            TableName: !Ref ResultIaTable
+      Events:
+        ApiDocEvent:
+          Type: Api
+          Properties:
+            Path: /swagger
+            Method: get
+            RestApiId: !Ref ApiGateway
+        ApiPresignedEvent:
+          Type: Api
+          Properties:
+            Path: /preSignedUrl
+            Method: get
+            RestApiId: !Ref ApiGatewayQuota
+            Auth:
+              ApiKeyRequired: true
+        ApiResultvent:
+          Type: Api
+          Properties:
+            Path: /results
+            Method: get
+            RestApiId: !Ref ApiGateway
+            Auth:
+              ApiKeyRequired: true
+
+  #            Auth:
+  #              UsagePlan:
+  #                CreateUsagePlan: SHARED
+  #                Description: Usage plan for this API
+  #                Quota:
+  #                  Limit: 500
+  #                  Period: MONTH
+  #                Throttle:
+  #                  BurstLimit: 100
+  #                  RateLimit: 50
+  #                Tags:
+  #                  - Key: TagName
+  #                    Value: TagValue
+  #      Events:
+  #        PreSignedPath:
+  #          Type: Api
+  #          Properties:
+  #            Path: /preSignedUrl
+  #            Method: GET
+  #            RestApiId: !Ref ApiGateway
+  #            Auth:
+  #              ApiKeyRequired: true
+  #  GeneratePresignedUrlPermission:
+  #    Type: "AWS::Lambda::Permission"
+  #    Properties:
+  #      Action: "lambda:invokeFunction"
+  #      Principal: apigateway.amazonaws.com
+  #      FunctionName: !Ref LambdaFunctionApiWebapp.Alias
+  #      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:*/${Stage}/*"
+  LambdaFunctionCors:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: api-webapp-cors
+      InlineCode: |
+        exports.handler = async () => ({
+          statusCode: 200,
+          headers: {
+              'access-control-allow-headers': '*',
+              'access-control-allow-methods': 'GET,PUT,DELETE,LINK,UNLINK,OPTIONS,POST',
+              'access-control-allow-origin': '*',
+          },
+          body: ''
+        })
+      Handler: index.handler
+      Runtime: nodejs18.x
+      Timeout: 1
+      Events:
+        ApiPresignedEventCors:
+          Type: Api
+          Properties:
+            Path: /preSignedUrl
+            Method: option
+            RestApiId: !Ref ApiGateway
+        ApiResultventCors:
+          Type: Api
+          Properties:
+            Path: /results
+            Method: option
+            RestApiId: !Ref ApiGateway
+
+  ApiGatewayQuota:
+    Type: AWS::Serverless::Api
+    Properties:
+      Cors:
+        AllowMethods: "'GET,POST,UPDATE,DELETE,PATCH,OPTIONS'"
+        AllowHeaders: "'x-api-key,Content-Type'"
+        AllowOrigin: "'*'"
+      StageName: !Ref Stage
+      ApiKeySourceType: HEADER
+      TracingEnabled: true
+      EndpointConfiguration:
+        Type: REGIONAL
+      Models:
+        Results:
+          type: object
+          required:
+            - FileName
+            - Date
+            - results
+          properties:
+            FileName:
+              type: string
+            Date:
+              type: integer
+            results:
+              type: array
+              items:
+                type: object
+                properties:
+                  title:
+                    type: string
+                  contents:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        title:
+                          type: string
+                        content:
+                          type: string
+  ApiGateway:
+    Type: AWS::Serverless::Api
+    Properties:
+      Cors:
+        AllowMethods: "'GET,POST,UPDATE,DELETE,PATCH,OPTIONS'"
+        AllowHeaders: "'x-api-key,Content-Type'"
+        AllowOrigin: "'*'"
+      StageName: !Ref Stage
+      ApiKeySourceType: HEADER
+      TracingEnabled: true
+      EndpointConfiguration:
+        Type: REGIONAL
+      Models:
+        Results:
+          type: object
+          required:
+            - FileName
+            - Date
+            - results
+          properties:
+            FileName:
+              type: string
+            Date:
+              type: integer
+            results:
+              type: array
+              items:
+                type: object
+                properties:
+                  title:
+                    type: string
+                  contents:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        title:
+                          type: string
+                        content:
+                          type: string
+
+                          #      GatewayResponses:
+                          #        DEFAULT_4XX:
+                          #          ResponseParameters:
+                          #            Headers:
+                          #              Content-Type: "'application/json'"
+                          #        DEFAULT_5XX:
+                          #          ResponseParameters:
+                          #            Headers:
+                          #              Content-Type: "'application/json'"
+                          #      MethodSettings:
+                          #        - HttpMethod: '*'
+                          #          ResourcePath: /*
+                          #          CacheDataEncrypted: false
+                          #          CacheTtlInSeconds: 0
+                          #          CachingEnabled: false
+                          #          DataTraceEnabled: true
+                          #          LoggingLevel: INFO
+                          #          MetricsEnabled: true
+                          #          ThrottlingBurstLimit: 200
+                          #          ThrottlingRateLimit: 100
+                          #  ApiGatewayStage:
+                          #    Type: AWS::ApiGateway::Stage
+                          #    Properties:
+                          #      StageName: !Ref Stage
+                          #      RestApiId: !Ref ApiGateway
+                          #      DeploymentId: !Ref ApiGatewayDeployment
+                          #      MethodSettings:
+                          #        - HttpMethod: "*"
+                          #          ResourcePath: "/*"
+                          #          DataTraceEnabled: true
+                          #          LoggingLevel: INFO
+                          #          MetricsEnabled: true
+                          #          ThrottlingBurstLimit: 200
+                          #          ThrottlingRateLimit: 100
+                          #
+                          #  ApiGatewayDeployment:
+                          #    Type: AWS::ApiGateway::Deployment
+                          #    Properties:
+                          #      RestApiId: !Ref ApiGateway
+                          #      StageName: !Ref Stage
+                          #
+                          #  ApiGatewayUsagePlan:
+                          #    Type: AWS::ApiGateway::UsagePlan
+                          #    Properties:
+                          #      Description: Usage plan for the API
+                          #      ApiStages:
+                          #        - ApiId: !Ref ApiGateway
+                          #          Stage: !Ref ApiGatewayStage
+                          #      Throttle:
+                          #        BurstLimit: 100
+                          #        RateLimit: 50
+                          #      Quota:
+                          #        Limit: 50000
+                          #        Period: MONTH
+                          #
+                          #  ApiGatewayUsagePlanKey:
+                          #    Type: AWS::ApiGateway::UsagePlanKey
+                          #    Properties:
+                          #      KeyId: !Ref ApiGatewayApiKey
+                          #      KeyType: API_KEY
+                          #      UsagePlanId: !Ref ApiGatewayUsagePlan
+                          #
+                          #  ApiGatewayApiKey:
+                          #    Type: AWS::ApiGateway::ApiKey
+                          #    Properties:
+                          #      Enabled: true
+                          #      StageKeys:
+                          #        - RestApiId: !Ref ApiGateway
+                          #          StageName: !Ref Stage
+
+  ApplicationResourceGroup:
+    Type: AWS::ResourceGroups::Group
+    Properties:
+      Name: !Sub ApplicationInsights-SAM-${AWS::StackName}
+      ResourceQuery:
+        Type: CLOUDFORMATION_STACK_1_0
+
+  ApplicationInsightsMonitoring:
+    Type: AWS::ApplicationInsights::Application
+    Properties:
+      ResourceGroupName: !Ref ApplicationResourceGroup
+      AutoConfigurationEnabled: true
+
+  CsvParserFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.10
+      Layers:
+        - !Ref DepsLayer
+        - !Sub arn:aws:lambda:${AWS::Region}:017000801446:layer:AWSLambdaPowertoolsPythonV2:75
+      Timeout: 90
+      Handler: csv_parser.app.lambda_handler
+      CodeUri: .
+      Description: Cleans CSV file and converts it to UTF-8
+      Tracing: Active
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketDataImport
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ResultIaTable
+        - EventBridgePutEventsPolicy:
+            EventBusName: default
+      Events:
+        SqsEventParser:
+          Type: SQS
+          Properties:
+            BatchSize: 1
+            Queue: !GetAtt SqsQueueS3CsvParser.Arn
+
+  QualitativeAnalysisChunkFunctionDocker:
+    Type: AWS::Serverless::Function
+    Metadata:
+      Dockerfile: qualitative_analysis_chunk/Dockerfile
+      DockerContext: ./
+      DockerTag: python3.12-x86_64
+    Properties:
+      ReservedConcurrentExecutions: 5
+      PackageType: Image
+      ImageUri: !Sub ${Account}.dkr.ecr.${Region}.amazonaws.com/ianlpserverlessc4f18263/quantitativeanalysisfunction304344e7repo:latest
+      Timeout: 900
+      Description: Qualitative analysis chunk creation
+      Tracing: Active
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketDataImport
+        - EventBridgePutEventsPolicy:
+            EventBusName: default
+      Events:
+        SqsEventParser:
+          Type: SQS
+          Properties:
+            BatchSize: 1
+            MaximumBatchingWindowInSeconds: 0
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+            ScalingConfig:
+              MaximumConcurrency: 5
+            Queue: !GetAtt SqsQueueQualitativeAnalysisChunk.Arn
+
+  QualitativeAnalysisPreprocessFunctionDocker:
+    Type: AWS::Serverless::Function
+    Metadata:
+      Dockerfile: qualitative_analysis_preprocess/Dockerfile
+      DockerContext: ./
+      DockerTag: python3.12-x86_64
+    Properties:
+      ReservedConcurrentExecutions: 5
+      PackageType: Image
+      ImageUri: !Sub ${Account}.dkr.ecr.${Region}.amazonaws.com/ianlpserverlessc4f18263/quantitativeanalysisfunction304344e7repo:latest
+      Timeout: 900
+      Description: Qualitative analysis preprocess
+      Tracing: Active
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketDataImport
+        - EventBridgePutEventsPolicy:
+            EventBusName: default
+      Events:
+        SqsEventParser:
+          Type: SQS
+          Properties:
+            BatchSize: 5
+            Queue: !GetAtt SqsQualitativeAnalysisPreprocess.Arn
+
+  QualitativeAnalysisFunctionDocker:
+    Type: AWS::Serverless::Function
+    Metadata:
+      Dockerfile: qualitative_analysis/Dockerfile
+      DockerContext: ./
+      DockerTag: python3.10-v1
+    Properties:
+      PackageType: Image
+      ReservedConcurrentExecutions: 5
+      Timeout: 900
+      Description: Qualitative analysis
+      Tracing: Active
+      Environment:
+        Variables:
+          HF_HOME: /tmp/huggingCache/
+          POWERTOOLS_SERVICE_NAME: !Ref StackName
+          POWERTOOLS_METRICS_NAMESPACE: !Sub ${AWS::StackName}-metrics
+          POWERTOOLS_LOG_LEVEL: DEBUG
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketDataImport
+        - EventBridgePutEventsPolicy:
+            EventBusName: default
+        - Statement:
+            - Sid: InvokeBedrockModels
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+                - bedrock:ListFoundationModels
+              Resource: '*'
+      Events:
+        SqsEventParser:
+          Type: SQS
+          Properties:
+            BatchSize: 1
+            Queue: !GetAtt SqsQualitativeAnalysis.Arn
+
+  QuantitativeAnalysisPreprocessFunctionDocker:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.10
+      Handler: quantitative_analysis_preprocess.app.lambda_handler
+      CodeUri: .
+      Layers:
+        - !Ref DepsLayer
+        - !Sub arn:aws:lambda:${AWS::Region}:017000801446:layer:AWSLambdaPowertoolsPythonV2:75
+      Timeout: 120
+      Description: Quantitative analysis preprocess
+      Tracing: Active
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketDataImport
+        - EventBridgePutEventsPolicy:
+            EventBusName: default
+      Events:
+        SqsEventParser:
+          Type: SQS
+          Properties:
+            BatchSize: 1
+            Queue: !GetAtt SqsQuantitativeAnalysisPreprocess.Arn
+
+  QuantitativeAnalysisFunctionDocker:
+    Type: AWS::Serverless::Function
+    Metadata:
+      Dockerfile: quantitative_analysis/Dockerfile
+      DockerContext: ./
+      DockerTag: python3.12-x86_64
+    Properties:
+      ReservedConcurrentExecutions: 3
+      PackageType: Image
+      ImageUri: !Sub ${Account}.dkr.ecr.${Region}.amazonaws.com/ianlpserverlessc4f18263/quantitativeanalysisfunction304344e7repo:latest
+      Timeout: 900
+      Description: Quantitative analysis
+      Tracing: Active
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketDataImport
+        - EventBridgePutEventsPolicy:
+            EventBusName: default
+        - Statement:
+            - Sid: InvokeBedrockModels
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource: '*'
+        - Statement:
+            - Sid: InvokeSagemaker
+              Effect: Allow
+              Action:
+                - sagemaker:InvokeEndpoint
+              Resource: '*'
+      Events:
+        SqsEventParser:
+          Type: SQS
+          Properties:
+            BatchSize: 1
+            MaximumBatchingWindowInSeconds: 0
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+            ScalingConfig:
+              MaximumConcurrency: 3
+            Queue: !GetAtt SqsQuantitativeAnalysis.Arn
+
+  AnalysisStorerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.10
+      Layers:
+        - !Ref DepsLayer
+        - !Sub arn:aws:lambda:${AWS::Region}:017000801446:layer:AWSLambdaPowertoolsPythonV2:75
+      Timeout: 90
+      Handler: analysis_storer.app.lambda_handler
+      CodeUri: .
+      Description: This function stores the analysis results
+      Tracing: Active
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketDataImport
+        - EventBridgePutEventsPolicy:
+            EventBusName: default
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ResultIaTable
+      Events:
+        SqsEventParser:
+          Type: SQS
+          Properties:
+            BatchSize: 1
+            Queue: !GetAtt SqsAnalysisStorer.Arn
+
+  #####################
+  ### S3 CSV PARSER ###
+  #####################
+  SqsQueueS3CsvParser:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 95
+      RedrivePolicy:
+        maxReceiveCount: 15
+        deadLetterTargetArn: !GetAtt SqsQueueS3CsvParserDLQ.Arn
+
+  SqsQueueS3CsvParserDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 600
+
+  SqsQueueS3CsvParserPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref SqsQueueS3CsvParser
+      PolicyDocument:
+        Version: "2012-10-17"
+        Id: policy
+        Statement:
+          - Sid: sending
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt SqsQueueS3CsvParser.Arn
+
+  SqsS3CsvSourceParserEventBridgeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: !Sub ${AWS::StackName} - SqsQueueS3CsvParserEventBridgeRule
+      EventBusName: default
+      EventPattern:
+        source:
+          - aws.s3
+        detail-type:
+          - Object Created
+        detail:
+          bucket:
+            name:
+              - !Ref S3BucketDataImport
+          object:
+            key:
+              - wildcard: source/*/*.csv
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SqsQueueS3CsvParser.Arn
+          Id: S3_source_data
+
+  ##################################
+  ### Qualitative analysis chunk ###
+  ##################################
+  SqsQueueQualitativeAnalysisChunk:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 910
+      RedrivePolicy:
+        maxReceiveCount: 15
+        deadLetterTargetArn: !GetAtt SqsQueueQualitativeAnalysisChunkDLQ.Arn
+
+  SqsQueueQualitativeAnalysisChunkDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 600
+
+  SqsQueueQualitativeAnalysisChunkPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref SqsQueueQualitativeAnalysisChunk
+      PolicyDocument:
+        Version: "2012-10-17"
+        Id: policy
+        Statement:
+          - Sid: sending
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt SqsQueueQualitativeAnalysisChunk.Arn
+
+  SqsQualitativeAnalysisChunkEventBridgeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: !Sub ${AWS::StackName} - SqsQualitativeAnalysisChunkEventBridgeRule
+      EventBusName: default
+      EventPattern:
+        source:
+          - suffix: .qualitative-analysis-preprocess
+        detail-type:
+          - suffix: .analysis.chunk
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SqsQueueQualitativeAnalysisChunk.Arn
+          Id: Sqs_target_qualitative_analysis_chunk
+  #######################################
+  ###     Error Logger process        ###
+  #######################################
+
+  ## Rodrigue
+  AnomalyLoggerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.10
+      Handler: anomaly_logger.app.lambda_handler
+      CodeUri: .
+      Description: This function receive anomalies from other functions and log it
+      Tracing: Active
+      Timeout: 60
+      Policies:
+        - EventBridgePutEventsPolicy:
+            EventBusName: default
+      Layers:
+        - !Ref DepsLayer
+        - !Sub arn:aws:lambda:${AWS::Region}:017000801446:layer:AWSLambdaPowertoolsPythonV2:75
+      Events:
+        SqsEventParser:
+          Type: SQS
+          Properties:
+            BatchSize: 1
+            Queue: !GetAtt SqsAnomalyQueue.Arn
+
+  SqsAnomalyQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: AnomalyEventQueue
+      VisibilityTimeout: 90
+      MessageRetentionPeriod: 86400 # 24h
+
+  EventBridgeAnomalyRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: "Route anomalies from EventBridge to SqsAnomalyQueue"
+      EventPattern:
+        detail-type:
+          - "*.anomalies.storer"
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SqsAnomalyQueue.Arn
+          Id: "AnomalySqsTarget"
+    
+  EventBridgeToSqsPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref SqsAnomalyQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Id: policy
+        Statement:
+          - Sid: sending
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt SqsAnomalyQueue.Arn
+
+  #######################################
+  ### Qualitative analysis preprocess ###
+  #######################################
+  SqsQualitativeAnalysisPreprocess:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 910
+      RedrivePolicy:
+        maxReceiveCount: 15
+        deadLetterTargetArn: !GetAtt SqsQualitativeAnalysisPreprocessDLQ.Arn
+
+  SqsQualitativeAnalysisPreprocessDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 600
+
+  SqsQualitativeAnalysisPreprocessPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref SqsQualitativeAnalysisPreprocess
+      PolicyDocument:
+        Version: "2012-10-17"
+        Id: policy
+        Statement:
+          - Sid: sending
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt SqsQualitativeAnalysisPreprocess.Arn
+
+  SqsTargetQualitativeAnalysisPreprocessRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: !Sub ${AWS::StackName} - SqsTargetQualitativeAnalysisEventBridgeRule
+      EventBusName: default
+      EventPattern:
+        source:
+          - suffix: .csv-parser
+        detail-type:
+          - suffix: .analysis.run
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SqsQualitativeAnalysisPreprocess.Arn
+          Id: Sqs_target_qualitative_analysis_preprocess
+
+  ############################
+  ### Qualitative analysis ###
+  ############################
+  SqsQualitativeAnalysis:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 910
+      RedrivePolicy:
+        maxReceiveCount: 15
+        deadLetterTargetArn: !GetAtt SqsQualitativeAnalysisDLQ.Arn
+
+  SqsQualitativeAnalysisDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 600
+
+  SqsQualitativeAnalysisPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref SqsQualitativeAnalysis
+      PolicyDocument:
+        Version: "2012-10-17"
+        Id: policy
+        Statement:
+          - Sid: sending
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt SqsQualitativeAnalysis.Arn
+
+  SqsTargetQualitativeAnalysisEventBridgeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: !Sub ${AWS::StackName} - SqsTargetQualitativeAnalysisEventBridgeRule
+      EventBusName: default
+      EventPattern:
+        source:
+          - suffix: .qualitative-analysis-chunk
+        detail-type:
+          - suffix: .analysis.run
+        detail:
+          qualitativeAnalysisType:
+            - favorable
+            - defavorable
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SqsQualitativeAnalysis.Arn
+          Id: Sqs_target_qualitative_analysis
+
+  ########################################
+  ### Quantitative analysis preprocess ###
+  ########################################
+  SqsQuantitativeAnalysisPreprocess:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 120
+      RedrivePolicy:
+        maxReceiveCount: 15
+        deadLetterTargetArn: !GetAtt SqsQuantitativeAnalysisPreprocessDLQ.Arn
+
+  SqsQuantitativeAnalysisPreprocessDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 600
+
+  SqsQuantitativeAnalysisPreprocessPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref SqsQuantitativeAnalysisPreprocess
+      PolicyDocument:
+        Version: "2012-10-17"
+        Id: policy
+        Statement:
+          - Sid: sending
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt SqsQuantitativeAnalysisPreprocess.Arn
+
+  SqsTargetQuantitativeAnalysisPreprocessRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: !Sub ${AWS::StackName} - SqsTargetQuantitativeAnalysisEventBridgeRule
+      EventBusName: default
+      EventPattern:
+        source:
+          - suffix: .csv-parser
+        detail-type:
+          - suffix: .analysis.run
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SqsQuantitativeAnalysisPreprocess.Arn
+          Id: Sqs_target_quantitative_analysis_preprocess
+
+  #############################
+  ### Quantitative analysis ###
+  #############################
+  SqsQuantitativeAnalysis:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 930
+      RedrivePolicy:
+        maxReceiveCount: 15
+        deadLetterTargetArn: !GetAtt SqsQuantitativeAnalysisDLQ.Arn
+
+  SqsQuantitativeAnalysisDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 600
+
+  SqsQuantitativeAnalysisPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref SqsQuantitativeAnalysis
+      PolicyDocument:
+        Version: "2012-10-17"
+        Id: policy
+        Statement:
+          - Sid: sending
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt SqsQuantitativeAnalysis.Arn
+
+  SqsTargetQuantitativeAnalysisEventBridgeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: !Sub ${AWS::StackName} - SqsTargetQuantitativeAnalysisEventBridgeRule
+      EventBusName: default
+      EventPattern:
+        source:
+          - suffix: .quantitative-analysis-preprocess
+        detail-type:
+          - suffix: .analysis.run
+        detail:
+          totalComments:
+            - numeric:
+                - '>'
+                - 0
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SqsQuantitativeAnalysis.Arn
+          Id: Sqs_target_quantitative_analysis
+
+  #######################
+  ### Analysis Storer ###
+  #######################
+  SqsAnalysisStorer:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 120
+      RedrivePolicy:
+        maxReceiveCount: 15
+        deadLetterTargetArn: !GetAtt SqsAnalysisStorerDLQ.Arn
+
+  SqsAnalysisStorerDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MaximumMessageSize: 262144 #256KB
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 600
+
+  SqsAnalysisStorerPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref SqsAnalysisStorer
+      PolicyDocument:
+        Version: "2012-10-17"
+        Id: policy
+        Statement:
+          - Sid: sending
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt SqsAnalysisStorer.Arn
+
+  SqsTargetAnalysisStorerEventBridgeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: !Sub ${AWS::StackName} - SqsTargetAnalysisStorerEventBridgeRule
+      EventBusName: default
+      EventPattern:
+        detail-type:
+          - suffix: .analysis.storer
+        source:
+          - suffix: .qualitative-analysis
+          - suffix: .quantitative-analysis
+          - suffix: .anomaly
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SqsAnalysisStorer.Arn
+          Id: Sqs_target_analysis_storer
+
+  ##############
+  ### Storer ###
+  ##############
+
+  S3BucketDataImport:
+    Type: AWS::S3::Bucket
+    Properties:
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleterRule
+            Status: Enabled
+            ExpirationInDays: 3
+      BucketName: !Sub ${AWS::StackName}-csv-data-import-${AWS::AccountId}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders:
+              - '*'
+            AllowedMethods:
+              - PUT
+            AllowedOrigins:
+              - '*'
+      VersioningConfiguration:
+        Status: Enabled
+      NotificationConfiguration:
+        EventBridgeConfiguration:
+          EventBridgeEnabled: true
+
+  ResultIaTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TimeToLiveSpecification:
+        AttributeName: expirationDate
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: fileName
+          AttributeType: S
+        - AttributeName: date
+          AttributeType: N
+
+          #        - AttributeName: state
+          #          AttributeType: S
+      KeySchema:
+        - AttributeName: fileName
+          KeyType: HASH
+        - AttributeName: date
+          KeyType: RANGE
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 15
+
+  ReadCapacityScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      MaxCapacity: 15
+      MinCapacity: 5
+      ResourceId: !Join
+        - /
+        - - table
+          - !Ref ResultIaTable
+      RoleARN: !GetAtt ScalingRole.Arn
+      ScalableDimension: dynamodb:table:ReadCapacityUnits
+      ServiceNamespace: dynamodb
+
+  ScalingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - application-autoscaling.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      Path: /
+      Policies:
+        - PolicyName: root
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:DescribeTable
+                  - dynamodb:UpdateTable
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:GetMetricStatistics
+                  - cloudwatch:SetAlarmState
+                  - cloudwatch:DeleteAlarms
+                Resource: '*'
+
+  ReadScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: ReadAutoScalingPolicy
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref ReadCapacityScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        TargetValue: 50.0
+        ScaleInCooldown: 60
+        ScaleOutCooldown: 60
+        PredefinedMetricSpecification:
+          PredefinedMetricType: DynamoDBReadCapacityUtilization
+
+Outputs:
+  GetPresignedUrlApi:
+    Description: API Gateway endpoint URL for GET preSignedUrl endpoint
+    Value: !Sub https://${ApiGateway}.execute-api.${AWS::Region}.amazonaws.com/${Stage}/preSignedUrl
+
+  GeneratePresignedUrlFunction:
+    Description: Generate pre-signed S3 URL Lambda Function ARN
+    Value: !GetAtt GeneratePresignedUrlFunction.Arn

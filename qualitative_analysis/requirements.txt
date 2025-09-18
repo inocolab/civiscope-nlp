@@ -1,0 +1,10 @@
+tiktoken
+# transformers[torch]
+transformers
+langchain
+langchain-aws
+langchain-community
+aws-lambda-powertools
+sagemaker
+tokenizers
+mistralai
